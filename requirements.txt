@@ -1,0 +1,9 @@
+pandas
+langchain-community
+langchain-classic
+google-generativeai
+chromadb
+sentence-transformers
+langchain-google-genai
+streamlit
+torch
