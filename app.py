@@ -14,6 +14,7 @@ from langchain_core.prompts import PromptTemplate
 import google.generativeai as genai
 from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import RobustScaler
+from storyline import reconstruct_storyline, report_context
 
 
 def is_git_lfs_pointer(path):
@@ -339,6 +340,12 @@ def inject_premium_css():
         button[data-baseweb="tab"]:nth-of-type(2)::after {
             content: "Replay, detect, triage";
         }
+        button[data-baseweb="tab"]:nth-of-type(3)::before {
+            content: "🔗 Attack Storyline";
+        }
+        button[data-baseweb="tab"]:nth-of-type(3)::after {
+            content: "Link evidence, investigate";
+        }
         button[data-baseweb="tab"] > div {
             font-size: 0 !important;
             line-height: 0 !important;
@@ -579,10 +586,15 @@ if 'stream_start_idx' not in st.session_state:
 # --- API Key Configuration ---
 google_api_key = None
 gemini_model_name = "gemini-2.5-flash"
-if "GOOGLE_API_KEY" in st.secrets:
-    google_api_key = st.secrets["GOOGLE_API_KEY"]
+try:
+    google_api_key = st.secrets.get("GOOGLE_API_KEY")
     gemini_model_name = st.secrets.get("GEMINI_MODEL", gemini_model_name)
-else:
+except Exception:
+    # A missing secrets.toml should not prevent local use with an environment
+    # variable or the password input below.
+    google_api_key = os.getenv("GOOGLE_API_KEY")
+    gemini_model_name = os.getenv("GEMINI_MODEL", gemini_model_name)
+if not google_api_key:
     google_api_key = os.getenv("GOOGLE_API_KEY")
     gemini_model_name = os.getenv("GEMINI_MODEL", gemini_model_name)
 
@@ -591,9 +603,8 @@ if not google_api_key:
     user_input_key = st.text_input("Enter your Google API Key:", type="password")
     if user_input_key:
         os.environ["GOOGLE_API_KEY"] = user_input_key
+        google_api_key = user_input_key
         genai.configure(api_key=user_input_key)
-    else:
-        st.stop()
 else:
     genai.configure(api_key=google_api_key)
 
@@ -643,7 +654,12 @@ feature_descriptions_map = {
 
 @st.cache_data
 def load_dataset():
-    return pd.read_csv(DATA_FILE)
+    try:
+        return pd.read_csv(DATA_FILE)
+    except (OSError, UnicodeDecodeError, pd.errors.ParserError) as exc:
+        # Returning an empty frame lets the UI give a clear dataset-specific
+        # message instead of exposing a traceback.
+        return pd.DataFrame(attrs={"load_error": str(exc)})
 
 
 @st.cache_resource
@@ -999,6 +1015,129 @@ Answer the user's question in markdown with:
             "id": "contextual-dataset-summary"
         }]
     }
+
+
+def build_storyline_llm_report(storyline_result):
+    """Ask Gemini for an evidence-bounded investigation report."""
+    if not google_api_key:
+        return None, "Gemini is unavailable until GOOGLE_API_KEY is added to Streamlit secrets."
+    prompt = f"""You are assisting an incident investigator with a dataset-derived evidence set.
+
+Use only the records and relationship evidence below. This dataset may contain labels,
+but labels are dataset annotations, not proof of a live incident. Do not claim a confirmed
+attack sequence, causality, live monitoring, attribution, or a time order unless the
+schema note explicitly says an ordered timestamp is available.
+
+Write concise markdown with these headings:
+1. Observed facts (only direct values or stated relationships)
+2. Evidence-linked hypotheses (clearly marked as hypotheses and why they are plausible)
+3. Investigation steps (specific additional logs, packet captures, endpoint or identity data)
+4. Limitations
+
+Evidence set:
+{report_context(storyline_result)}
+"""
+    try:
+        return str(load_llm().invoke(prompt)), None
+    except Exception as exc:
+        return None, f"Gemini could not generate the report: {exc}"
+
+
+def render_storyline_reconstructor(df):
+    render_hero(
+        "Attack Storyline Reconstructor",
+        "Select an attack-labeled record, identify evidence-linked traffic, and produce an investigation-ready evidence set. Links are similarities in the dataset—not proof of a sequence or cause.",
+        "Evidence-Based Investigation"
+    )
+    st.caption("This UNSW-NB15 export has no reliable timestamp, source IP, or destination IP fields. Record IDs select records only; they are not used as chronology.")
+
+    if "id" not in df.columns or "label" not in df.columns:
+        st.warning("Storyline reconstruction needs `id` and `label` columns. The loaded dataset does not provide both.")
+        return
+
+    candidates = df[pd.to_numeric(df["label"], errors="coerce").fillna(0) == 1].copy()
+    if candidates.empty:
+        st.info("No attack-labeled records are available to reconstruct.")
+        return
+
+    controls = st.columns(3)
+    with controls[0]:
+        categories = ["All"] + sorted(candidates["attack_cat"].dropna().astype(str).unique().tolist()) if "attack_cat" in candidates else ["All"]
+        category = st.selectbox("Attack category", categories, key="storyline_category")
+    if category != "All":
+        candidates = candidates[candidates["attack_cat"].astype(str) == category]
+    with controls[1]:
+        protocols = ["All"] + sorted(candidates["proto"].dropna().astype(str).unique().tolist()) if "proto" in candidates else ["All"]
+        protocol = st.selectbox("Protocol", protocols, key="storyline_protocol")
+    if protocol != "All":
+        candidates = candidates[candidates["proto"].astype(str) == protocol]
+    with controls[2]:
+        max_related = st.slider("Maximum related records", 5, 60, 25, 5, key="storyline_max_related")
+
+    options = candidates["id"].head(1000).tolist()
+    if not options:
+        st.info("No records match the selected filters.")
+        return
+    seed_id = st.selectbox("Seed record ID", options, key="storyline_seed_id")
+    st.caption(f"Showing the first {len(options):,} matching IDs for selection ({len(candidates):,} filtered suspicious records).")
+
+    if st.button("Reconstruct Evidence Set", type="primary", key="reconstruct_storyline"):
+        try:
+            st.session_state.storyline_result = reconstruct_storyline(df, seed_id, max_related=max_related)
+            st.session_state.storyline_report_text = None
+        except ValueError as exc:
+            st.error(f"Unable to reconstruct storyline: {exc}")
+
+    result = st.session_state.get("storyline_result")
+    if result is None:
+        return
+
+    st.info(result.schema_note)
+    seed_fields = [field for field in ["id", "attack_cat", "label", "proto", "service", "state", "dur", "spkts", "dpkts", "sbytes", "dbytes", "rate"] if field in result.seed.index]
+    st.subheader("Selected evidence record")
+    st.dataframe(pd.DataFrame([result.seed[seed_fields]]), use_container_width=True, hide_index=True)
+
+    st.subheader("Timeline / evidence set")
+    if result.timestamp_column:
+        st.caption(f"Events are ordered by `{result.timestamp_column}`.")
+        timeline_columns = [column for column in ["id", result.timestamp_column, "attack_cat", "proto", "service", "state"] if column in result.related.columns]
+        st.dataframe(result.related[timeline_columns], use_container_width=True, hide_index=True)
+    else:
+        st.warning("Chronological timeline unavailable: the schema has no reliable timestamp. The records below are an unordered evidence set.")
+
+    if result.evidence.empty:
+        st.info("No related suspicious records met the evidence-linking threshold for this seed record.")
+    else:
+        st.subheader("Relationship visualization")
+        chart_data = result.evidence.copy()
+        relationship_chart = (
+            alt.Chart(chart_data)
+            .mark_bar(cornerRadiusEnd=5, color="#14b8a6")
+            .encode(
+                y=alt.Y("Related record:N", sort="-x", title="Evidence-linked record"),
+                x=alt.X("Relationship score:Q", title="Evidence-link score"),
+                tooltip=["Seed record", "Related record", "Relationship score", "Evidence"],
+            )
+            .properties(height=max(220, min(600, 24 * len(chart_data))), title="Links to the selected record (not causal edges)")
+            .configure_view(strokeOpacity=0)
+        )
+        st.altair_chart(relationship_chart, use_container_width=True)
+
+        st.subheader("Evidence table")
+        st.dataframe(result.evidence, use_container_width=True, hide_index=True)
+        display_fields = [field for field in ["id", "attack_cat", "label", "proto", "service", "state", "dur", "spkts", "dpkts", "sbytes", "dbytes", "rate", "ct_srv_src", "ct_srv_dst", "ct_src_ltm", "ct_dst_ltm"] if field in result.related.columns]
+        st.subheader("Related record characteristics")
+        st.dataframe(result.related[display_fields], use_container_width=True, hide_index=True)
+
+    st.subheader("AI investigation report")
+    if st.button("Generate grounded Gemini report", key="generate_storyline_ai_report"):
+        report, error = build_storyline_llm_report(result)
+        if error:
+            st.error(error)
+        else:
+            st.session_state.storyline_report_text = report
+    if st.session_state.get("storyline_report_text"):
+        st.markdown(st.session_state.storyline_report_text)
 
 
 def get_stream_batch(df, start_idx, batch_size):
@@ -1655,11 +1794,16 @@ def load_chain_from_prebuilt_db():
     return qa_chain
 
 df = load_dataset()
+if df.empty:
+    st.error("Unable to load the network dataset. Verify that the CSV is valid and run `git lfs pull` if this repository was cloned without its LFS data.")
+    if df.attrs.get("load_error"):
+        st.caption(f"Dataset error: {df.attrs['load_error']}")
+    st.stop()
 render_sidebar_overview(df)
 render_sidebar_history_shell()
 
 # --- Main Content Area ---
-analysis_tab, monitor_tab = st.tabs(["Analyst Q&A", "Real-Time Monitor"])
+analysis_tab, monitor_tab, storyline_tab = st.tabs(["Analyst Q&A", "Real-Time Monitor", "Attack Storyline"])
 
 with analysis_tab:
     render_hero(
@@ -1761,6 +1905,9 @@ with monitor_tab:
         "Streaming Threat Operations"
     )
     render_realtime_monitor(df)
+
+with storyline_tab:
+    render_storyline_reconstructor(df)
 
 # --- Sidebar for Chat History ---
 # --- Sidebar for Chat History ---

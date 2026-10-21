@@ -1,42 +1,55 @@
-# LLM-based Network Traffic Analysis System
+# Real-Time Network Analysis
 
-This project is a Streamlit-based cybersecurity analysis app built on the `UNSW-NB15` intrusion-detection dataset. It combines:
+A Streamlit-based cybersecurity analysis workspace for the UNSW-NB15
+intrusion-detection dataset. The application combines deterministic pandas
+analysis, retrieval-augmented assistance, anomaly-oriented stream replay, and
+Gemini-generated investigation guidance.
 
-- direct dataframe analysis with `pandas` for exact comparisons and rankings
-- semantic retrieval with HuggingFace embeddings + Chroma
-- Google Gemini for natural-language explanations and mitigation guidance
+> This project analyzes a static research dataset. It is not a live monitoring
+> or intrusion-prevention system.
 
-The app can answer questions such as:
+## Features
 
-- `Compare TCP vs UDP traffic patterns in these logs`
-- `Which protocol has the highest attack rate?`
-- `Which services appear most often in Normal traffic vs DoS traffic?`
-- `What mitigation steps fit the attack patterns shown here?`
+- **Analyst Q&A** — dataset-grounded protocol, service, attack-category, and
+  traffic-pattern analysis.
+- **Real-Time Monitor** — replay-style batch analysis with anomaly scoring,
+  drift views, incident clustering, and optional LLM incident briefs.
+- **Attack Storyline Reconstructor** — evidence-based grouping of related
+  suspicious records with relationship explanations and a grounded Gemini
+  investigation report.
 
-## Tech Stack
+## How the Attack Storyline Reconstructor Works
 
-- `Python`: core application language
-- `Streamlit`: web UI
-- `pandas`: dataset analysis
-- `LangChain`: LLM/retrieval orchestration
-- `Google Gemini`: natural-language explanations
-- `HuggingFace sentence-transformers`: text embeddings
-- `Chroma`: vector database for semantic retrieval
-- `PyTorch`: embedding model runtime support
+Choose an attack-labeled seed record from the **Attack Storyline** tab. The
+feature identifies other suspicious records that share at least two available
+traffic characteristics, including attack category, protocol, service, and
+connection state. Matching connection-context fields contribute to a displayed
+relationship score, and every record link includes its supporting evidence.
+
+The bundled CSV does not contain reliable timestamps or endpoint IP addresses.
+Consequently, the feature presents an **unordered evidence set**, not a claimed
+attack timeline or causal chain. Gemini reports are restricted to the selected
+records and explicitly distinguish observed facts from hypotheses.
+
+## Technology
+
+- Python, Streamlit, and pandas
+- LangChain, Google Gemini, and Chroma
+- HuggingFace sentence-transformers and PyTorch
 
 ## Prerequisites
 
-- Python `3.11` recommended
-- Homebrew `git-lfs` installed
-- Google Gemini API key
+- Python 3.11 is recommended.
+- Git LFS must be installed to download the dataset files.
+- A Google Gemini API key is optional for AI-generated responses and reports.
 
 ## Setup
 
 1. Clone the repository:
 
 ```bash
-git clone <your-repo-url>
-cd LLM-network-analysis
+git clone https://github.com/kritii10/Real-Time-Network-Analysis.git
+cd Real-Time-Network-Analysis
 ```
 
 2. Install Git LFS and download the dataset files:
@@ -53,13 +66,15 @@ python3.11 -m venv .venv
 source .venv/bin/activate
 ```
 
+On Windows PowerShell, use `.venv\\Scripts\\Activate.ps1`.
+
 4. Install dependencies:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-5. Create your local secrets file from the example:
+5. Configure Gemini (optional):
 
 ```bash
 cp .streamlit/secrets.toml.example .streamlit/secrets.toml
@@ -72,32 +87,37 @@ GOOGLE_API_KEY = "your-real-key"
 GEMINI_MODEL = "gemini-2.5-flash"
 ```
 
-6. Build the local Chroma vector database:
+6. Build the local Chroma vector database for retrieval features:
 
 ```bash
 python build_chroma_db.py
 ```
 
-7. Run the app:
+7. Run the application:
 
 ```bash
 streamlit run app.py
 ```
 
+Open the local URL shown by Streamlit, select **Attack Storyline**, choose a
+seed record, and select **Reconstruct Evidence Set**. Use **Generate grounded
+Gemini report** after configuring your key.
+
 ## Project Structure
 
-- `app.py`: main application and query-routing logic
-- `build_chroma_db.py`: Chroma vector DB builder
-- `requirements.txt`: Python dependencies
-- `.streamlit/config.toml`: Streamlit app config
-- `.streamlit/secrets.toml.example`: sample secrets template
-- `chroma_db/`: generated local vector database (not committed)
+- `app.py` — main Streamlit application and analysis views
+- `storyline.py` — standalone evidence-linking and report-context logic
+- `build_chroma_db.py` — local Chroma vector database builder
+- `requirements.txt` — Python dependencies
+- `.streamlit/secrets.toml.example` — safe local secrets template
+- `chroma_db/` — generated local vector database (not committed)
 
 ## Notes
 
-- Do not commit `.streamlit/secrets.toml` with a real API key.
+- Never commit `.streamlit/secrets.toml` or a real API key.
 - Do not commit `.venv/` or `chroma_db/`.
-- If the dataset files appear as tiny text pointer files, run `git lfs pull`.
+- If dataset files appear as small Git LFS pointer files, run `git lfs pull`.
+- The Gemini integration requires network access and a valid Google API key.
 
 ## License
 
